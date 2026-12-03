@@ -26,6 +26,10 @@ Read buffers, EPUB books (nov.el) and PDFs (pdf-tools or pdf-canvas) aloud in Em
   abbreviations), and any function can be added to `kokoro-text-functions`.
 - The voice and speed can be set for one buffer only, with `C-u`.
 - Each file remembers where you stopped, and `C-c t c` reads on from there.
+- A sleep timer (`C-c t z`) stops reading after so many minutes; the header
+  line shows how long is left.
+- While reading (not paused) the computer doesn't go to sleep
+  (`kokoro-inhibit-sleep-command`).
 
 ## How it works
 
@@ -107,6 +111,7 @@ Then in your init file:
 | `C-c t X`   | `kokoro-unskip-text`        | Read text matching one of this file's regexps again       |
 | `C-c t f`   | `kokoro-forget-source`      | Forget the voice, speed and left-out text for this file   |
 | `C-c t h`   | `kokoro-mode`               | Show or hide the controls in the header line              |
+| `C-c t z`   | `kokoro-sleep-timer`        | Stop reading in so many minutes; 0 or `C-u` turns it off  |
 | `C-c t q`   | `kokoro-quit`               | Shut the server down and free its memory                  |
 
 With `C-u`, `C-c t v` and `C-c t S` change only the file being read, e.g. a
@@ -220,6 +225,7 @@ the speech server always loads it.
 | `kokoro-header-line`    | Show the controls in the header line while reading         |
 | `kokoro-follow`         | Keep the sentence in view                                  |
 | `kokoro-continue`       | Go on to the next page or chapter                          |
+| `kokoro-inhibit-sleep-command` | Command run while reading to keep the computer awake: `gnome-session-inhibit` on GNOME, else `systemd-inhibit`; nil lets it sleep |
 | `kokoro-audio-format`   | Kind of file `C-c t w` saves: "mp3", "opus", "m4a", "flac", "wav" |
 | `kokoro-lookahead`, `kokoro-max-chars` | How far ahead to synthesize; longest piece  |
 

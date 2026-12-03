@@ -171,6 +171,69 @@
       (kokoro-test--finish-all)
       (should-not kokoro--session))))
 
+(ert-deftest kokoro-test-stays-awake-while-reading ()
+  (kokoro-test--with-fake-server
+    (let ((kokoro-inhibit-sleep-command '("sleep" "100"))
+          (kokoro--inhibitor nil))
+      (unwind-protect
+          (with-temp-buffer
+            (insert "First one. Second one. Third one.")
+            (kokoro-read-buffer)
+            (should (process-live-p kokoro--inhibitor))
+            (let ((proc kokoro--inhibitor))
+              ;; Paused, the computer may sleep; resumed, it may not.
+              (kokoro-pause)
+              (should-not kokoro--inhibitor)
+              (should-not (process-live-p proc)))
+            (kokoro-pause)
+            (should (process-live-p kokoro--inhibitor))
+            ;; One process from page to page, the same after reading on.
+            (let ((proc kokoro--inhibitor))
+              (kokoro-test--play (car (car kokoro--pending)))
+              (kokoro-next)
+              (should (eq kokoro--inhibitor proc)))
+            (kokoro-stop)
+            (should-not kokoro--inhibitor)
+            ;; Reading to the end lets it sleep too.
+            (kokoro-read-buffer)
+            (should (process-live-p kokoro--inhibitor))
+            (kokoro-test--finish-all)
+            (should-not kokoro--session)
+            (should-not kokoro--inhibitor))
+        (when (process-live-p kokoro--inhibitor)
+          (delete-process kokoro--inhibitor))))))
+
+(ert-deftest kokoro-test-sleep-timer ()
+  (kokoro-test--with-fake-server
+    (let ((kokoro--sleep-timer nil)
+          (kokoro-inhibit-sleep-command nil))
+      (unwind-protect
+          (with-temp-buffer
+            (insert "First one. Second one. Third one.")
+            (kokoro-read-buffer)
+            (kokoro-sleep-timer 20)
+            (should (timerp kokoro--sleep-timer))
+            (should (= (kokoro--sleep-timer-minutes) 20))
+            (should (string-match-p "Stops in 20 min" (kokoro--header-line)))
+            ;; Setting it again replaces it; 0 turns it off.
+            (let ((old kokoro--sleep-timer))
+              (kokoro-sleep-timer 5)
+              (should-not (memq old timer-list))
+              (should (= (kokoro--sleep-timer-minutes) 5)))
+            (kokoro-sleep-timer 0)
+            (should-not kokoro--sleep-timer)
+            (should-not (string-match-p "Stops in" (kokoro--header-line)))
+            ;; When it runs out, reading stops.
+            (kokoro-sleep-timer 5)
+            (setq sent nil)
+            (funcall (timer--function kokoro--sleep-timer))
+            (should-not kokoro--session)
+            (should-not kokoro--ui-buffer)
+            (should-not kokoro--sleep-timer)
+            (should (equal (plist-get (car sent) :cmd) "stop")))
+        (when kokoro--sleep-timer
+          (cancel-timer kokoro--sleep-timer))))))
+
 (ert-deftest kokoro-test-skipped-part-is-announced ()
   (kokoro-test--with-fake-server
     (with-temp-buffer

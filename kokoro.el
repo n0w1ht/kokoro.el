@@ -46,6 +46,7 @@
 ;;   C-c t w     save a file (text, EPUB, PDF, Word) as MP3, Opus or WAV
 ;;   C-c t W     save the region as audio
 ;;   C-c t h     show or hide the controls in the header line
+;;   C-c t z     sleep timer: stop reading in so many minutes
 ;;   C-c t q     shut the speech server down (frees its memory)
 ;;
 ;; With C-u, C-c t v and C-c t S set the voice or speed for the buffer
@@ -57,7 +58,8 @@
 ;; says how to say words the voice gets wrong.  Code blocks, tables and
 ;; drawers in Org and Markdown are skipped (see `kokoro-skip-rules').
 ;; At the end of a PDF page or an EPUB chapter, reading goes on to the
-;; next one (see `kokoro-continue').
+;; next one (see `kokoro-continue').  While reading (not paused), the
+;; computer doesn't go to sleep (see `kokoro-inhibit-sleep-command').
 
 ;;; Code:
 
@@ -1530,6 +1532,80 @@ Return an alist (PAGE . BOXES), one box (LEFT TOP RIGHT BOTTOM) per line."
           (error (message "Kokoro: cannot highlight the page: %s"
                           (error-message-string err)))))))))
 
+;;;; Sleep timer, and staying awake
+
+(defcustom kokoro-inhibit-sleep-command
+  (cond ((and (string-match-p "GNOME" (or (getenv "XDG_CURRENT_DESKTOP") ""))
+              (executable-find "gnome-session-inhibit"))
+         '("gnome-session-inhibit" "--inhibit" "suspend" "--app-id" "org.gnu.Emacs"
+           "--reason" "Reading aloud" "--inhibit-only"))
+        ((executable-find "systemd-inhibit")
+         '("systemd-inhibit" "--what=sleep" "--who=Emacs" "--why=Reading aloud"
+           "--mode=block" "sleep" "infinity")))
+  "Command that keeps the computer from sleeping for as long as it runs.
+It runs while Kokoro reads, and is stopped on pause and when reading
+ends.  nil lets the computer sleep while reading."
+  :type '(choice (const :tag "Let the computer sleep" nil)
+                 (repeat :tag "Command and arguments" string)))
+
+(defvar kokoro--inhibitor nil "Process keeping the computer awake, or nil.")
+
+(defun kokoro--update-inhibitor ()
+  "Keep the computer awake while reading and not paused, only then."
+  (let ((want (and kokoro--ui-buffer (not kokoro--paused) kokoro-inhibit-sleep-command)))
+    (cond
+     ((and want (not (process-live-p kokoro--inhibitor)))
+      (setq kokoro--inhibitor
+            (condition-case err
+                (make-process :name "kokoro-inhibit"
+                              :command kokoro-inhibit-sleep-command
+                              :connection-type 'pipe
+                              :noquery t
+                              :sentinel #'ignore)
+              (error (message "Kokoro: can't keep the computer awake: %s"
+                              (error-message-string err))
+                     nil))))
+     ((and (not want) kokoro--inhibitor)
+      (when (process-live-p kokoro--inhibitor)
+        (delete-process kokoro--inhibitor))
+      (setq kokoro--inhibitor nil)))))
+
+(defvar kokoro--sleep-timer nil "Timer that stops reading, or nil.")
+
+(defun kokoro--sleep-timer-minutes ()
+  "Whole minutes until the sleep timer stops reading, or nil."
+  (and kokoro--sleep-timer
+       (ceiling (- (timer-until kokoro--sleep-timer (current-time))) 60)))
+
+(defun kokoro-sleep-timer (minutes)
+  "Stop reading in MINUTES minutes; 0 turns the timer off.
+With a prefix argument, turn the timer off.  The timer keeps running
+if you stop and start reading meanwhile."
+  (interactive
+   (list (if current-prefix-arg
+             0
+           (read-number (if kokoro--sleep-timer
+                            (format "Stop reading in how many minutes (now %d; 0: off): "
+                                    (kokoro--sleep-timer-minutes))
+                          "Stop reading in how many minutes (0: off): ")
+                        30))))
+  (when kokoro--sleep-timer
+    (cancel-timer kokoro--sleep-timer)
+    (setq kokoro--sleep-timer nil))
+  (if (<= minutes 0)
+      (message "Kokoro: sleep timer off")
+    (setq kokoro--sleep-timer (run-at-time (* 60 minutes) nil #'kokoro--sleep-timer-done))
+    (message "Kokoro: stopping in %d min" minutes))
+  (force-mode-line-update t))
+
+(defun kokoro--sleep-timer-done ()
+  "Stop reading: the sleep timer ran out."
+  (setq kokoro--sleep-timer nil)
+  (when kokoro--session
+    (kokoro--clear)
+    (kokoro--ui-end)
+    (message "Kokoro: sleep timer ran out; stopped")))
+
 ;;;; Header line
 
 (defconst kokoro--header '(:eval (kokoro--header-line))
@@ -1573,7 +1649,8 @@ It is turned on in the buffer being read, unless `kokoro-header-line' is nil."
       (if kokoro-mode
           (kokoro--install-header)      ; nov replaces it at each chapter
         (kokoro-mode 1)
-        (setq kokoro--auto-mode t)))))
+        (setq kokoro--auto-mode t))))
+  (kokoro--update-inhibitor))
 
 (defun kokoro--ui-end ()
   "Take the controls and the PDF highlight away once reading is over."
@@ -1590,6 +1667,7 @@ It is turned on in the buffer being read, unless `kokoro-header-line' is nil."
          ((derived-mode-p 'pdf-view-mode)
           (dolist (win (get-buffer-window-list buf nil t))
             (ignore-errors (pdf-view-redisplay win)))))))
+    (kokoro--update-inhibitor)
     (force-mode-line-update t)))
 
 (defun kokoro--button (label command help)
@@ -1642,6 +1720,10 @@ It is turned on in the buffer being read, unless `kokoro-header-line' is nil."
       " "
       (kokoro--button (format "[Speed: %.1f]" (kokoro--speed)) #'kokoro-set-speed
                       "Set the speed (C-u: for this file only)")
+      (when kokoro--sleep-timer
+        (concat " " (kokoro--button (format "[Stops in %d min]" (kokoro--sleep-timer-minutes))
+                                    #'kokoro-sleep-timer
+                                    "Change the sleep timer (C-u: turn it off)")))
       (when reading
         (concat "  " (if kokoro--ready (kokoro--progress) "loading the voice...")))))))
 
@@ -1718,6 +1800,7 @@ In a PDF, read the selected text, or the pages from the current one on."
     (user-error "Kokoro is not reading"))
   (setq kokoro--paused (not kokoro--paused))
   (kokoro--send (list :cmd (if kokoro--paused "pause" "resume")))
+  (kokoro--update-inhibitor)
   (force-mode-line-update t)
   (message "Kokoro: %s" (if kokoro--paused "paused" "reading")))
 
@@ -2052,6 +2135,7 @@ In a PDF, narrate the selected text."
   "x" #'kokoro-skip-text
   "X" #'kokoro-unskip-text
   "h" #'kokoro-mode
+  "z" #'kokoro-sleep-timer
   "q" #'kokoro-quit)
 (fset 'kokoro-command-map kokoro-command-map)
 
