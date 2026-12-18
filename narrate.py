@@ -3,11 +3,12 @@
 Usage:
   narrate.py <file.txt|.md|.pdf|.docx> [-o out.wav] [-v af_heart] [-s 1.0]
   narrate.py --text "Hello there" [-o out.wav]
-  narrate.py --lines prepared.txt [-o out.mp3]
+  narrate.py --lines prepared.txt [-o out.mp3] [--timings out.json]
 
 With --lines, each line of the file is spoken as one piece and an empty
 line is a paragraph break; kokoro.el prepares such files, already cleaned
-the way it reads aloud.
+the way it reads aloud.  --timings writes where each piece is in the
+audio, as a JSON list of {"start", "end"} in seconds.
 
 The output can be .wav, or .mp3, .opus, .ogg, .m4a or .flac when ffmpeg
 is on PATH.
@@ -18,6 +19,7 @@ The first letter of the voice picks the language: a=US English, b=UK English.
 Supertonic 3 voices such as st-hu-F1 speak other languages (supertonic_voices.py).
 """
 import argparse
+import json
 import os
 import re
 import shutil
@@ -87,6 +89,30 @@ def pieces_of_text(text: str):
             yield paragraph.strip(), PARAGRAPH_PAUSE
 
 
+def write_pieces(f, pieces, speak):
+    """Write each (text, pause) of PIECES to the sound file F.
+
+    SPEAK turns a text into chunks of audio.  Return where each piece
+    is in the audio: a list of {"start", "end"} in seconds, the end
+    being before the pause that follows it.
+    """
+    times = []
+    frames = 0
+    for i, (text, pause) in enumerate(pieces):
+        print(f"[{i + 1}/{len(pieces)}] {text[:70]}", flush=True)
+        start = frames
+        for audio in speak(text):
+            if audio is not None:
+                audio = audio.numpy() if hasattr(audio, "numpy") else audio
+                f.write(audio)
+                frames += len(audio)
+        times.append({"start": start / SAMPLE_RATE, "end": frames / SAMPLE_RATE})
+        silence = int(SAMPLE_RATE * pause)
+        f.write(np.zeros(silence, dtype=np.float32))
+        frames += silence
+    return times
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", nargs="?", type=Path)
@@ -95,6 +121,7 @@ def main():
     ap.add_argument("-o", "--output", type=Path)
     ap.add_argument("-v", "--voice", default="af_heart")
     ap.add_argument("-s", "--speed", type=float, default=1.0)
+    ap.add_argument("--timings", type=Path, help="write where each piece is, as JSON")
     args = ap.parse_args()
 
     if args.lines:
@@ -129,12 +156,7 @@ def main():
         os.close(fd)
     try:
         with sf.SoundFile(wav, "w", samplerate=SAMPLE_RATE, channels=1, subtype="PCM_16") as f:
-            for i, (text, pause) in enumerate(pieces):
-                print(f"[{i + 1}/{len(pieces)}] {text[:70]}", flush=True)
-                for audio in speak(text):
-                    if audio is not None:
-                        f.write(audio.numpy() if hasattr(audio, "numpy") else audio)
-                f.write(np.zeros(int(SAMPLE_RATE * pause), dtype=np.float32))
+            times = write_pieces(f, pieces, speak)
         if ext != ".wav":
             print(f"Encoding {out.name}...", flush=True)
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-ac", "1",
@@ -142,6 +164,8 @@ def main():
     finally:
         if wav != out and os.path.exists(wav):
             os.remove(wav)
+    if args.timings:
+        args.timings.write_text(json.dumps(times))
     print(f"Saved {out}", flush=True)
 
 
