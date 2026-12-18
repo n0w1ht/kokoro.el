@@ -1720,10 +1720,13 @@ It is turned on in the buffer being read, unless `kokoro-header-line' is nil."
       " "
       (kokoro--button (format "[Speed: %.1f]" (kokoro--speed)) #'kokoro-set-speed
                       "Set the speed (C-u: for this file only)")
-      (when kokoro--sleep-timer
-        (concat " " (kokoro--button (format "[Stops in %d min]" (kokoro--sleep-timer-minutes))
-                                    #'kokoro-sleep-timer
-                                    "Change the sleep timer (C-u: turn it off)")))
+      " "
+      (if kokoro--sleep-timer
+          (kokoro--button (format "[Stops in %d min]" (kokoro--sleep-timer-minutes))
+                          #'kokoro-sleep-timer
+                          "Change the sleep timer (C-u: turn it off)")
+        (kokoro--button "[Sleep timer]" #'kokoro-sleep-timer
+                        "Stop reading in so many minutes"))
       (when reading
         (concat "  " (if kokoro--ready (kokoro--progress) "loading the voice...")))))))
 

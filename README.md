@@ -26,8 +26,8 @@ Read buffers, EPUB books (nov.el) and PDFs (pdf-tools or pdf-canvas) aloud in Em
   abbreviations), and any function can be added to `kokoro-text-functions`.
 - The voice and speed can be set for one buffer only, with `C-u`.
 - Each file remembers where you stopped, and `C-c t c` reads on from there.
-- A sleep timer (`C-c t z`) stops reading after so many minutes; the header
-  line shows how long is left.
+- A sleep timer (`C-c t z`, or `[Sleep timer]` in the header line) stops
+  reading after so many minutes; the header line shows how long is left.
 - While reading (not paused) the computer doesn't go to sleep
   (`kokoro-inhibit-sleep-command`).
 

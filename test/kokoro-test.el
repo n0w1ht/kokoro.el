@@ -223,6 +223,7 @@
             (kokoro-sleep-timer 0)
             (should-not kokoro--sleep-timer)
             (should-not (string-match-p "Stops in" (kokoro--header-line)))
+            (should (string-match-p "\\[Sleep timer\\]" (kokoro--header-line)))
             ;; When it runs out, reading stops.
             (kokoro-sleep-timer 5)
             (setq sent nil)
@@ -789,7 +790,7 @@
         (should (string-match-p "\\[Pause\\]" line))
         (should (string-match-p "Voice: af_heart" line))
         ;; Progress comes last, escaped for the header line.
-        (should (string-match-p "\\[Speed: 1\\.0\\]  0%%\\'" line))
+        (should (string-match-p "\\[Speed: 1\\.0\\] \\[Sleep timer\\]  0%%\\'" line))
         (should (get-text-property (string-search "[Stop]" line) 'local-map line)))
       (kokoro-pause)
       (should (string-match-p "\\[Resume\\]" (kokoro--header-line)))
