@@ -548,14 +548,84 @@
               (kokoro-stop)
               ;; Stopping takes the tint away.
               (should (null marks))
-              ;; A selection is read instead of the page.
+              ;; C-c t r reads just the selection.
               (pdf-canvas-add-selection '(:page 3 :ends (0 0 1 1) :mode 2))
               (setq sent nil)
-              (kokoro-read-dwim)
+              (call-interactively #'kokoro-read-region)
               (should (string-match-p "Page three"
                                       (string-join (kokoro-test--spoken sent) " ")))
               (kokoro-stop)))
         (kill-buffer pdf)))))
+
+(ert-deftest kokoro-test-pdf-canvas-read-on-from-selection ()
+  (skip-unless (kokoro-test--canvas-p))
+  (kokoro-test--with-fake-server
+    (let* ((file (expand-file-name "test.pdf" (file-name-directory
+                                               (locate-library "pdf-canvas"))))
+           (pdf-canvas-prefetch nil)
+           (pdf (progn (skip-unless (file-exists-p file))
+                       (pdf-canvas-open file))))
+      (unwind-protect
+          (with-current-buffer pdf
+            ;; "starts here." selected on page 2, dragged either way:
+            ;; reading begins at its sentence, not at the top of the page.
+            (dolist (ends '((0.25 0.488 0.35 0.488) (0.35 0.488 0.25 0.488)))
+              (pdf-canvas-add-selection (list :page 2 :ends ends :mode 0))
+              (setq sent nil)
+              (kokoro-read-dwim)
+              (should (equal (car (kokoro-test--spoken sent)) "Section 1.1 starts here."))
+              (should (= (plist-get kokoro--session :page) 2))
+              (should (= (pdf-canvas-current-page) 2))
+              (kokoro-stop)
+              (pdf-canvas-remove-selection 0))
+            ;; A click on page 2's first line, without a selection.
+            (cl-letf (((symbol-function 'pdf-canvas-posn-place)
+                       (lambda (_posn) '(2 0.2 0.08))))
+              (setq sent nil)
+              (kokoro-read-from-here '(mouse-1 nil))
+              (should (equal (kokoro-test--spoken sent)
+                             '("Page two of the test file." "Section 1.1 starts here.")))
+              (kokoro-stop)))
+        (kill-buffer pdf)))))
+
+(ert-deftest kokoro-test-pdf-offset-goes-on-to-next-page ()
+  (kokoro-test--with-fake-server
+    ;; Two columns: the right one is read after the whole left one.
+    (let ((pages '((1 . (("Left one. Left two." 0.1 0.2) ("Right one. Right two." 0.6 0.1)))
+                   (2 . (("Next page." 0.1 0.2)))))
+          (pdf (generate-new-buffer "pdf")))
+      (cl-letf (((symbol-function 'pdf-info-number-of-pages) (lambda () 2))
+                ((symbol-function 'pdf-view-goto-page) #'ignore)
+                ((symbol-function 'pdf-info-charlayout)
+                 (lambda (page)
+                   (apply #'append
+                          (mapcar (pcase-lambda (`(,text ,x ,y))
+                                    (append (mapcar (lambda (c) (list c (list x y (+ x 0.3) (+ y 0.02))))
+                                                    text)
+                                            (list (list ?\n (list x y x (+ y 0.02))))))
+                                  (alist-get page pages)))))
+                ((symbol-function 'derived-mode-p)
+                 (lambda (&rest modes) (memq 'pdf-view-mode modes))))
+        (unwind-protect
+            (with-current-buffer pdf
+              ;; Near the top of the right column, above the left one's text.
+              (let ((offset (kokoro--pdf-offset pdf 1 0.7 0.11)))
+                (should (= offset (length "Left one. Left two.\n")))
+                (kokoro--read-pdf-page pdf 1 offset))
+              (should (equal (kokoro-test--spoken sent) '("Right one." "Right two.")))
+              (kokoro-test--finish-all)
+              (should (equal (kokoro-test--spoken sent)
+                             '("Right one." "Right two." "Next page.")))
+              (kokoro-stop)
+              ;; A pdf-tools selection in the right column: read on from it.
+              (cl-letf (((symbol-function 'pdf-view-active-region-p) #'always)
+                        ((symbol-function 'pdf-view-active-region)
+                         (lambda (&rest _) '(1 (0.65 0.1 0.9 0.12)))))
+                (setq sent nil)
+                (kokoro-read-dwim)
+                (should (equal (kokoro-test--spoken sent) '("Right one." "Right two.")))
+                (kokoro-stop)))
+          (kill-buffer pdf))))))
 
 ;;;; Moving about
 

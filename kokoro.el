@@ -28,9 +28,10 @@
 ;; Keys (prefix C-c t):
 ;;
 ;;   C-c t t     read the region; without one, read from point on.  In
-;;               a PDF, read the selected text or the pages from the
-;;               current one on
-;;   C-c t r     read the region          C-c t a   read the whole buffer
+;;               a PDF, read on from the sentence the selection starts
+;;               in, or without one, from the current page
+;;   C-c t r     read the region (in a PDF, just the selected text)
+;;   C-c t a     read the whole buffer
 ;;   C-c t .     read the paragraph
 ;;   C-c t c     read on from where you stopped in this file (C-u: in
 ;;               another file read before)
@@ -74,10 +75,12 @@
 (declare-function pdf-canvas-current-page "ext:pdf-canvas" ())
 (declare-function pdf-canvas-goto-page "ext:pdf-canvas" (page))
 (declare-function pdf-canvas-selections "ext:pdf-canvas" ())
+(declare-function pdf-canvas-posn-place "ext:pdf-canvas" (posn))
 (declare-function pdf-canvas-set-marks "ext:pdf-canvas" (marks &optional color))
 (declare-function pdf-info-number-of-pages "ext:pdf-info")
 (declare-function pdf-view-goto-page "ext:pdf-view")
 (declare-function pdf-view-active-region-p "ext:pdf-view")
+(declare-function pdf-view-active-region "ext:pdf-view" (&optional deactivate-p))
 (declare-function pdf-view-active-region-text "ext:pdf-view")
 (declare-function pdf-view-display-region "ext:pdf-view")
 (declare-function pdf-view-display-image "ext:pdf-view")
@@ -1362,6 +1365,26 @@ property `kokoro-pdf', as (PAGE LEFT TOP RIGHT BOTTOM)."
       (goto-char end)
       (set-marker end nil))))
 
+(defun kokoro--pdf-offset (pdf page x y)
+  "Where on PAGE of PDF the sentence nearest X, Y begins, in characters.
+X and Y are fractions of the page's width and height.  The count is of
+the text `kokoro--pdf-insert-page' gives, as `kokoro--read-pdf-page'
+takes it to skip."
+  (with-temp-buffer
+    (kokoro--pdf-insert-page pdf page)
+    (let ((best (point-min))
+          (distance 2.0))
+      (goto-char (point-min))
+      (while (re-search-forward "[^ \t\n]" nil t)
+        (pcase-let* ((`(,_ ,left ,top ,right ,bottom)
+                      (get-text-property (1- (point)) 'kokoro-pdf))
+                     (d (+ (max 0 (- left x) (- x right))
+                           (max 0 (- top y) (- y bottom)))))
+          (when (< d distance)
+            (setq best (1- (point)) distance d))))
+      (goto-char best)
+      (- (kokoro--sentence-start) (point-min)))))
+
 (defun kokoro--ends-sentence-p ()
   "Non-nil if the buffer's text ends a sentence (or is empty)."
   (save-excursion
@@ -1734,9 +1757,17 @@ It is turned on in the buffer being read, unless `kokoro-header-line' is nil."
 
 ;;;###autoload
 (defun kokoro-read-region (beg end)
-  "Read the text between BEG and END aloud."
-  (interactive "r")
-  (kokoro--read beg end))
+  "Read the text between BEG and END aloud.
+In a PDF, read the selected text."
+  (interactive (if (kokoro--pdf-p)
+                   (list nil nil)
+                 (list (region-beginning) (region-end))))
+  (if (and (null beg) (kokoro--pdf-p))
+      (kokoro-read-string (string-join (or (kokoro--pdf-selected-text)
+                                           (user-error "Kokoro: nothing is selected"))
+                                       "\n")
+                          (current-buffer))
+    (kokoro--read beg end)))
 
 ;;;###autoload
 (defun kokoro-read-from-point ()
@@ -1774,20 +1805,52 @@ DISPLAY is the buffer to show the controls in."
 ;;;###autoload
 (defun kokoro-read-dwim ()
   "Read the region aloud; without one, read from point on.
-In a PDF, read the selected text, or the pages from the current one on."
+In a PDF, read on from the sentence where the selection starts, or
+without one, from the top of the current page."
   (interactive)
   (cond
-   ((kokoro--pdf-p)
-    (let ((selected (kokoro--pdf-selected-text)))
-      (if selected
-          (kokoro-read-string (string-join selected "\n") (current-buffer))
-        ;; `pdf-view-current-page' is a macro, so it cannot be called from
-        ;; code compiled without pdf-tools; this is what it expands to.
-        (kokoro--read-pdf-page (current-buffer) (kokoro--pdf-page)))))
+   ((kokoro--pdf-p) (kokoro-read-from-here))
    ((use-region-p)
     (deactivate-mark)
     (kokoro-read-region (region-beginning) (region-end)))
    (t (kokoro-read-from-point))))
+
+(defun kokoro--pdf-here (pdf &optional event)
+  "Where to start reading in PDF, as (PAGE OFFSET), or nil.
+That is the sentence clicked with mouse EVENT, or else the one where
+the first selection starts."
+  (with-current-buffer pdf
+    (cl-flet ((at (page &rest xys)
+                ;; The earliest of the places XYS, as a drag may go either way.
+                (list page (apply #'min (cl-loop for (x y) on xys by #'cddr
+                                                 collect (kokoro--pdf-offset pdf page x y))))))
+      (cond
+       ((and event (kokoro--canvas-p))
+        (when-let* ((place (pdf-canvas-posn-place (event-start event))))
+          (apply #'at place)))
+       ((kokoro--canvas-p)
+        (when-let* ((s (car (pdf-canvas-selections))))
+          (apply #'at (plist-get s :page) (plist-get s :ends))))
+       ((pdf-view-active-region-p)
+        (pcase-let ((`(,page (,left ,top . ,_) . ,_) (pdf-view-active-region)))
+          (at page left top)))))))
+
+;;;###autoload
+(defun kokoro-read-from-here (&optional event)
+  "Read on from the sentence here: at point, or in a PDF, where it is clicked.
+In a PDF, called from the mouse, start at the sentence clicked (in
+pdf-canvas); from the keyboard, where the selection starts.  Without
+either, start at the top of the current page.  Reading goes on to the
+pages after it."
+  (interactive (list (and (mouse-event-p last-nonmenu-event) last-nonmenu-event)))
+  (when (windowp (posn-window (event-start event)))
+    (select-window (posn-window (event-start event))))
+  (if (not (kokoro--pdf-p))
+      (kokoro-read-from-point)
+    (pcase-let ((`(,page ,offset) (or (kokoro--pdf-here (current-buffer) event)
+                                      (list (kokoro--pdf-page) nil))))
+      (kokoro--pdf-goto page)
+      (kokoro--read-pdf-page (current-buffer) page offset))))
 
 (defun kokoro-stop ()
   "Stop reading."

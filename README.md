@@ -90,8 +90,8 @@ Then in your init file:
 
 | Key         | Command                     | What it does                                              |
 |-------------|-----------------------------|-----------------------------------------------------------|
-| `C-c t t`   | `kokoro-read-dwim`          | Region; else from point on; in a PDF, selection or pages  |
-| `C-c t r`   | `kokoro-read-region`        | Read the region                                           |
+| `C-c t t`   | `kokoro-read-dwim`          | Region; else from point on; in a PDF, on from the selection's sentence, or the current page |
+| `C-c t r`   | `kokoro-read-region`        | Read the region; in a PDF, just the selected text         |
 | `C-c t a`   | `kokoro-read-buffer`        | Read the whole buffer                                     |
 | `C-c t .`   | `kokoro-read-paragraph`     | Read the paragraph at point                               |
 | `C-c t c`   | `kokoro-resume`             | Read on from where you stopped in this file; `C-u`: pick a file |
@@ -120,6 +120,19 @@ British voice for one book. This is remembered in `~/.emacs.d/kokoro-sources.eld
 restarting Emacs, and by `C-c t w`. Once a file has its own speed, `C-c t +/-`
 change it for that file. `C-c t f` (`kokoro-forget-source`) forgets the file's
 voice and speed. Buffers without a file only keep them until they are closed.
+
+## Reading on from a place in a PDF
+
+In a PDF, select a word and press `C-c t t`: reading starts at that word's
+sentence and goes on through the pages after it. `C-c t r` reads only the
+selected text. In pdf-canvas, `kokoro-read-from-here` bound to a mouse key
+starts at the sentence clicked:
+
+```elisp
+(with-eval-after-load 'pdf-canvas
+  (keymap-set pdf-canvas-mode-map "S-<down-mouse-1>" #'ignore)
+  (keymap-set pdf-canvas-mode-map "S-<mouse-1>" #'kokoro-read-from-here))
+```
 
 ## Reading on where you stopped
 
